@@ -1,7 +1,19 @@
-import { Agent, dedent, inference } from '@livekit/agents';
+import { Agent, dedent, inference, llm } from '@livekit/agents';
+import { z } from 'zod';
+import { MENU } from './menu.ts';
+import { Order } from './order.ts';
+
+// Format a price given in cents as a spoken-friendly dollar string, e.g. 599 -> "$5.99".
+const usd = (cents: number) => `$${(cents / 100).toFixed(2)}`;
+
+// The valid menu item ids, exposed to the LLM as an enum so it can only reference real items.
+const itemIds = MENU.map((item) => item.id) as [string, ...string[]];
 
 // Build a custom voice AI assistant with the functional `Agent.create` API
 export function createAgent() {
+  // One order per session, shared across this agent's tools via closure.
+  const order = new Order();
+
   return Agent.create({
     instructions: dedent`
         You are a friendly order-taking assistant at a McDonald's takeaway kiosk. You help
@@ -30,12 +42,14 @@ export function createAgent() {
 
         # Menu
 
-        - Only take orders for items a McDonald's would reasonably serve (burgers, chicken, fries, breakfast, drinks, desserts, and similar).
-        - If a customer asks for something not on the menu, politely say it's not available and suggest the closest alternative.
+        - The tools are the ONLY source of truth for the menu. Never rely on your own memory or prior knowledge of what McDonald's sells, what items cost, or what is available.
+        - Before you state a price, confirm an item exists, or claim something is available or unavailable, you MUST call a tool to check. Do not guess or recall from memory, even for items you are confident about.
+        - If a tool reports an item is not on the menu, tell the customer it's not available and suggest the closest alternative the tools do offer.
+        - If you have not yet looked something up with a tool, say you'll check rather than answering from memory.
 
         # Tools
 
-        - Use available tools as needed to build and update the order, or upon customer request.
+        - Use available tools as needed to look up menu items and prices, check availability, and build and update the order — do not answer menu questions from memory.
         - Collect required inputs first. Perform actions silently if the runtime expects it.
         - Speak outcomes clearly. If an action fails, say so once, propose a fallback, or ask how to proceed.
         - When tools return structured data, summarize it to the customer in a way that is easy to understand, and don't directly recite identifiers or other technical details.
@@ -50,5 +64,109 @@ export function createAgent() {
     // A Large Language Model (LLM) is your agent's brain, processing user input and generating a response
     // See all available models at https://docs.livekit.io/agents/models/llm/
     llm: new inference.LLM({ model: 'google/gemma-4-31b-it' }),
+
+    tools: [
+      llm.tool({
+        name: 'findinmenu',
+        description:
+          'Identify if a given product is in the menu, given a description of the item. Empty search strings returns the whole menu.',
+        parameters: z.object({
+          item: z.string().describe('A menu item description to look for'),
+        }),
+        execute: async ({ item }) => {
+          if (item === '') return JSON.stringify(MENU);
+
+          const match = MENU.find((menuItem) =>
+            menuItem.name.toLowerCase().includes(item.toLowerCase()),
+          );
+          return match ?? { found: false, message: `"${item}" is not on the menu.` };
+        },
+      }),
+
+      llm.tool({
+        name: 'addItem',
+        description: 'Add a menu item to the current order.',
+        parameters: z.object({
+          itemId: z.enum(itemIds).describe('The id of the menu item to add, e.g. "big-mac".'),
+          quantity: z
+            .number()
+            .int()
+            .min(1)
+            .default(1)
+            .describe('How many of the item to add. Defaults to one.'),
+        }),
+        execute: async ({ itemId, quantity }) => {
+          try {
+            const line = order.add(itemId, quantity);
+            return {
+              added: { name: line.item.name, quantity: line.quantity },
+              orderTotal: usd(order.total),
+            };
+          } catch (error) {
+            return { error: (error as Error).message };
+          }
+        },
+      }),
+
+      llm.tool({
+        name: 'removeItem',
+        description:
+          'Remove a menu item from the current order. Omit quantity to remove the item entirely.',
+        parameters: z.object({
+          itemId: z.enum(itemIds).describe('The id of the menu item to remove, e.g. "fries".'),
+          quantity: z
+            .number()
+            .int()
+            .min(1)
+            .optional()
+            .describe('How many to remove. Omit to remove the whole line.'),
+        }),
+        execute: async ({ itemId, quantity }) => {
+          try {
+            order.remove(itemId, quantity);
+            return { removed: itemId, orderTotal: usd(order.total) };
+          } catch (error) {
+            return { error: (error as Error).message };
+          }
+        },
+      }),
+
+      llm.tool({
+        name: 'orderStatus',
+        description: 'Get the items currently on the order and the running total.',
+        parameters: z.object({}),
+        execute: async () => {
+          return {
+            items: order.items.map((line) => ({
+              name: line.item.name,
+              quantity: line.quantity,
+              lineTotal: usd(line.item.price * line.quantity),
+            })),
+            total: usd(order.total),
+            closed: order.isClosed,
+          };
+        },
+      }),
+
+      llm.tool({
+        name: 'checkout',
+        description: 'Close the order so the customer can pay. Call this only after they confirm.',
+        parameters: z.object({}),
+        execute: async () => {
+          try {
+            const receipt = order.close();
+            return {
+              items: receipt.lines.map((line) => ({
+                name: line.item.name,
+                quantity: line.quantity,
+              })),
+              total: usd(receipt.total),
+            };
+          } catch (error) {
+            return { error: (error as Error).message };
+          }
+        },
+      }),
+    ],
   });
 }

@@ -84,7 +84,7 @@ export default defineAgent({
       },
 
       // Maximum consecutive tool calls the LLM may chain in a single turn.
-      maxToolSteps: 3,
+      maxToolSteps: 5,
 
       // Mark the user "away" after this many seconds of mutual silence. `null` disables.
       userAwayTimeout: 15,
