@@ -53,22 +53,22 @@ describe('agent evaluation', () => {
     // Run an agent turn following the customer ordering an item
     const result = await session.run({ userInput: 'Can I get a Big Mac please?' }).wait();
 
-    // Evaluate that the agent engages with the order
+    // It should add the item to the order via a tool call, not answer from memory.
+    result.expect.containsFunctionCall({ name: 'addItem' });
+
+    // Its closing message should acknowledge the item and move the order forward.
     await result.expect
-      .nextEvent()
+      .at(-1)
       .isMessage({ role: 'assistant' })
       .judge(judgeLlm, {
         intent: dedent`
-          Engages with the food order for a Big Mac. It should acknowledge the item and move the
-          order forward, for example by confirming it, asking about size or making it a meal,
-          asking about a drink or side, or asking if there is anything else.
+          Acknowledges the Big Mac and moves the order forward, for example by confirming it,
+          asking about size or making it a meal, asking about a drink or side, or asking if
+          there is anything else.
 
           The response should not refuse to take the order or claim it cannot help with food orders.
         `,
       });
-
-    // Assert that there are no unexpected further events
-    result.expect.noMoreEvents();
   });
 
   /** Evaluation of the agent's ability to refuse to answer when it doesn't know something. */

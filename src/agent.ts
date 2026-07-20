@@ -1,4 +1,4 @@
-import { Agent, dedent, inference, llm } from '@livekit/agents';
+import { Agent, dedent, inference, llm, type JobContext } from '@livekit/agents';
 import { z } from 'zod';
 import { MENU } from './menu.ts';
 import { Order } from './order.ts';
@@ -9,8 +9,9 @@ const usd = (cents: number) => `$${(cents / 100).toFixed(2)}`;
 // The valid menu item ids, exposed to the LLM as an enum so it can only reference real items.
 const itemIds = MENU.map((item) => item.id) as [string, ...string[]];
 
-// Build a custom voice AI assistant with the functional `Agent.create` API
-export function createAgent() {
+// Build a custom voice AI assistant with the functional `Agent.create` API.
+// `jobCtx` is optional so tests can call `createAgent()`; it's needed only to hang up after checkout.
+export function createAgent(jobCtx?: JobContext) {
   // One order per session, shared across this agent's tools via closure.
   const order = new Order();
 
@@ -150,21 +151,30 @@ export function createAgent() {
 
       llm.tool({
         name: 'checkout',
-        description: 'Close the order so the customer can pay. Call this only after they confirm.',
+        description:
+          'Close the order so the customer can pay, then say goodbye and end the session. Call this only after the customer confirms the order.',
         parameters: z.object({}),
-        execute: async () => {
+        execute: async (_, { ctx }) => {
+          let receipt;
           try {
-            const receipt = order.close();
-            return {
-              items: receipt.lines.map((line) => ({
-                name: line.item.name,
-                quantity: line.quantity,
-              })),
-              total: usd(receipt.total),
-            };
+            receipt = order.close();
           } catch (error) {
             return { error: (error as Error).message };
           }
+
+          // Say goodbye and wait for it to finish playing before hanging up — Node's
+          // shutdown() has no drain, so closing early would cut the farewell off.
+          await ctx.session
+            .say('Thank you for your order! Please head to the counter to pay. Enjoy your meal!')
+            .waitForPlayout();
+
+          // End the session. No-op when created without a job context (e.g. in tests).
+          jobCtx?.shutdown('order complete');
+
+          return {
+            items: receipt.lines.map((line) => ({ name: line.item.name, quantity: line.quantity })),
+            total: usd(receipt.total),
+          };
         },
       }),
     ],
