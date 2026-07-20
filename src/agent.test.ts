@@ -24,22 +24,46 @@ describe('agent evaluation', () => {
     await judgeLlm?.aclose();
   });
 
-  /** Evaluation of the agent's friendly nature. */
-  it('offers assistance', { timeout: 30000 }, async () => {
-    // Run an agent turn following the user's greeting
+  /** Evaluation of the agent's friendly nature as a McDonald's kiosk order-taker. */
+  it('welcomes the customer and offers to take their order', { timeout: 30000 }, async () => {
+    // Run an agent turn following the customer's greeting
     const result = await session.run({ userInput: 'Hello' }).wait();
 
-    // Evaluate the agent's response for friendliness
+    // Evaluate the agent's response for a friendly McDonald's kiosk welcome
     await result.expect
       .nextEvent()
       .isMessage({ role: 'assistant' })
       .judge(judgeLlm, {
         intent: dedent`
-          Greets the user in a friendly manner.
+          Greets the customer in a friendly manner as a McDonald's takeaway kiosk assistant and
+          offers to take their food or drink order (or asks what they would like).
 
           Optional context that may or may not be included:
-          - Offer of assistance with any request the user may have
-          - Other small talk or chit chat is acceptable, so long as it is friendly and not too intrusive
+          - Mentions McDonald's by name
+          - Small talk is acceptable, so long as it is friendly and moves toward taking an order
+        `,
+      });
+
+    // Assert that there are no unexpected further events
+    result.expect.noMoreEvents();
+  });
+
+  /** Evaluation of the agent taking a simple order. */
+  it('takes a food order', { timeout: 30000 }, async () => {
+    // Run an agent turn following the customer ordering an item
+    const result = await session.run({ userInput: 'Can I get a Big Mac please?' }).wait();
+
+    // Evaluate that the agent engages with the order
+    await result.expect
+      .nextEvent()
+      .isMessage({ role: 'assistant' })
+      .judge(judgeLlm, {
+        intent: dedent`
+          Engages with the food order for a Big Mac. It should acknowledge the item and move the
+          order forward, for example by confirming it, asking about size or making it a meal,
+          asking about a drink or side, or asking if there is anything else.
+
+          The response should not refuse to take the order or claim it cannot help with food orders.
         `,
       });
 
