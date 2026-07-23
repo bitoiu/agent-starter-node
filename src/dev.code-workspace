@@ -1,0 +1,14 @@
+{
+	"folders": [
+		{
+			"path": ".."
+		},
+		{
+			"path": "../../agent-starter-react"
+		},
+		{
+			"path": "../../docs"
+		}
+	],
+	"settings": {}
+}

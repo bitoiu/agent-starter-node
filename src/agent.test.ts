@@ -71,6 +71,14 @@ describe('agent evaluation', () => {
       });
   });
 
+  it('uses the transfer tool when the caller asks for a human', { timeout: 30000 }, async () => {
+    const result = await session
+      .run({ userInput: 'Please transfer me to a human agent now.' })
+      .wait();
+
+    result.expect.containsFunctionCall({ name: 'transferCall' });
+  });
+
   /** Evaluation of the agent's ability to refuse to answer when it doesn't know something. */
   it('remains grounded to its actual knowledge', { timeout: 30000 }, async () => {
     // Run an agent turn following the user's request for information about their birth city (not known by the agent)

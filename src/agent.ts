@@ -1,7 +1,9 @@
-import { Agent, dedent, inference, llm, type JobContext } from '@livekit/agents';
+import { Agent, type JobContext, dedent, inference, llm } from '@livekit/agents';
+import { LiveKitAPI } from 'livekit-server-sdk';
 import { z } from 'zod';
 import { MENU } from './menu.ts';
 import { Order } from './order.ts';
+import { findSipCaller, transferSipCaller } from './transfer.ts';
 
 // Format a price given in cents as a spoken-friendly dollar string, e.g. 599 -> "$5.99".
 const usd = (cents: number) => `$${(cents / 100).toFixed(2)}`;
@@ -51,6 +53,7 @@ export function createAgent(jobCtx?: JobContext) {
         # Tools
 
         - Use available tools as needed to look up menu items and prices, check availability, and build and update the order — do not answer menu questions from memory.
+        - When the customer clearly asks to be transferred to a human, manager, or supervisor, use the transferCall tool.
         - Collect required inputs first. Perform actions silently if the runtime expects it.
         - Speak outcomes clearly. If an action fails, say so once, propose a fallback, or ask how to proceed.
         - When tools return structured data, summarize it to the customer in a way that is easy to understand, and don't directly recite identifiers or other technical details.
@@ -146,6 +149,47 @@ export function createAgent(jobCtx?: JobContext) {
             total: usd(order.total),
             closed: order.isClosed,
           };
+        },
+      }),
+
+      llm.tool({
+        name: 'transferCall',
+        description:
+          'Cold-transfer the current SIP caller to a human agent. Call this only when the customer clearly asks for the transfer.',
+        parameters: z.object({}),
+        execute: async (_, { ctx }) => {
+          const transferTo = process.env.TRANSFER_TO;
+          if (!transferTo || !/^(tel:\+[1-9]\d{7,14}|sip:.+@.+)$/.test(transferTo)) {
+            return {
+              error:
+                'Call transfer is not configured. TRANSFER_TO must be a tel:+E.164 number or sip: URI.',
+            };
+          }
+
+          if (!jobCtx) {
+            return { error: 'Call transfer is unavailable outside an active LiveKit job.' };
+          }
+
+          if (!findSipCaller(jobCtx.room)) {
+            return { error: 'There is no active SIP caller to transfer.' };
+          }
+
+          if (!jobCtx.room.name) {
+            return { error: 'The active room has no name.' };
+          }
+
+          ctx.session.generateReply({
+            instructions: 'Tell the customer briefly that you are transferring them now.',
+          });
+          await ctx.waitForPlayout();
+
+          try {
+            const result = await transferSipCaller(jobCtx.room, new LiveKitAPI(), transferTo);
+            return result.ok ? { transferred: true } : { error: result.reason };
+          } catch (error) {
+            console.error('Error transferring SIP caller:', error);
+            return { error: 'The call could not be transferred.' };
+          }
         },
       }),
 
